@@ -1,3 +1,10 @@
+/**
+ * Express Server Entry Point
+ * 
+ * Main server configuration for the Restaurant Booking Voice Agent.
+ * Handles API routing, MongoDB connection, and middleware setup.
+ */
+
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -12,19 +19,31 @@ import agentRoutes from "./routes/agent.routes.js";
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// ============================================
+// MIDDLEWARE CONFIGURATION
+// ============================================
+
+// CORS - Allow frontend origin
 app.use(cors({
     origin: process.env.CLIENT_URL || 'http://localhost:5173',
     credentials: true
 }));
 
+// JSON parsing with increased limit for audio data
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+// Request logging middleware
 app.use((req, res, next) => {
     console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
     next();
 });
 
+// ============================================
+// ROUTES
+// ============================================
+
+// Health check endpoint for monitoring
 app.get('/health', (req, res) => {
     res.json({ 
         status: 'ok', 
@@ -33,11 +52,13 @@ app.get('/health', (req, res) => {
     });
 });
 
-app.use("/api/bookings", bookingRoutes);
-app.use("/api/weather", weatherRoutes);
-app.use("/api/livekit", livekitRoutes);
-app.use("/api/agent", agentRoutes);
+// API routes
+app.use("/api/bookings", bookingRoutes);  // CRUD operations for bookings
+app.use("/api/weather", weatherRoutes);    // Weather forecast endpoints
+app.use("/api/livekit", livekitRoutes);    // LiveKit token generation
+app.use("/api/agent", agentRoutes);        // Voice agent conversation engine
 
+// 404 handler for unknown routes
 app.use((req, res) => {
     res.status(404).json({ 
         error: 'Route not found',
@@ -45,6 +66,7 @@ app.use((req, res) => {
     });
 });
 
+// Global error handler
 app.use((err, req, res, next) => {
     console.error('Error:', err);
     const isDev = process.env.NODE_ENV === 'development';
@@ -55,6 +77,9 @@ app.use((err, req, res, next) => {
     });
 });
 
+// ============================================
+// DATABASE CONNECTION
+// ============================================
 
 const MONGO_URI = process.env.MONGODB_URI ;
 
@@ -67,6 +92,7 @@ mongoose.connect(MONGO_URI)
         console.error("❌ MongoDB connection error:", error);
     });
 
+// MongoDB event handlers
 mongoose.connection.on('disconnected', () => {
     console.warn('⚠️  MongoDB disconnected');
 });
@@ -75,6 +101,9 @@ mongoose.connection.on('error', (err) => {
     console.error('❌ MongoDB error:', err);
 });
 
+// ============================================
+// SERVER STARTUP
+// ============================================
 
 app.listen(PORT, () => {
     console.log(`✅ Server running on port ${PORT}`);
@@ -83,6 +112,7 @@ app.listen(PORT, () => {
     console.log(`   Health: http://localhost:${PORT}/health`);
 });
 
+// Graceful shutdown handler
 process.on('SIGTERM', async () => {
     console.log('SIGTERM received, shutting down gracefully...');
     await mongoose.connection.close();

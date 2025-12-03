@@ -8,7 +8,7 @@ router.get("/", async (req, res, next) => {
         const { location } = req.query;
         
         const weather = await weatherService.getForecast(
-            new Date(), // Current date
+            new Date(), 
             location || process.env.WEATHER_LOCATION || 'New Delhi,IN'
         );
 

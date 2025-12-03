@@ -1,3 +1,17 @@
+/**
+ * Agent Routes
+ * 
+ * Core conversation engine for the voice booking assistant.
+ * Implements a stage-based finite state machine for structured data collection.
+ * 
+ * Key Features:
+ * - OpenAI Whisper for speech-to-text transcription
+ * - OpenAI TTS for natural voice responses
+ * - Natural language parsing for dates, times, numbers
+ * - Weather-aware seating recommendations
+ * - Session management for multi-turn conversations
+ */
+
 import express from 'express';
 import OpenAI from 'openai';
 import dotenv from 'dotenv';
@@ -13,13 +27,21 @@ dotenv.config();
 const router = express.Router();
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
+// Configure multer for handling audio file uploads (max 25MB)
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 },
 });
 
+// In-memory session storage - maps participantId to session state
 const sessions = new Map();
 
+/**
+ * Conversation Stages
+ * 
+ * Defines the finite state machine stages for the booking flow.
+ * Each stage collects specific information before transitioning to the next.
+ */
 const STAGES = {
   GREETING: 'greeting',
   COLLECTING_NAME: 'collecting_name',
@@ -34,6 +56,13 @@ const STAGES = {
   COMPLETED: 'completed'
 };
 
+/**
+ * Initializes or retrieves an existing session for a participant.
+ * Creates a new session with default values if one doesn't exist.
+ * 
+ * @param {string} participantId - Unique identifier for the user session
+ * @returns {Object} The session object containing stage, collected info, etc.
+ */
 const initSession = (participantId) => {
   if (!sessions.has(participantId)) {
     sessions.set(participantId, {
@@ -47,6 +76,13 @@ const initSession = (participantId) => {
   return sessions.get(participantId);
 };
 
+/**
+ * Generates audio from text using OpenAI TTS.
+ * Uses the 'alloy' voice with 1.1x speed for natural pacing.
+ * 
+ * @param {string} text - The text to convert to speech
+ * @returns {Promise<string|null>} Base64 encoded audio or null on error
+ */
 const generateAudio = async (text) => {
   try {
     const mp3 = await openai.audio.speech.create({
@@ -63,6 +99,18 @@ const generateAudio = async (text) => {
   }
 };
 
+/**
+ * Parses natural language date expressions into Date objects.
+ * 
+ * Supports various formats:
+ * - Relative: "today", "tomorrow", "next week", "in 3 days"
+ * - Weekdays: "Monday", "next Friday"
+ * - Month-Day: "December 15th", "15th December"
+ * - Numeric: "12/25", "25-12-2024"
+ * 
+ * @param {string} text - User input containing date reference
+ * @returns {Date|null} Parsed date or null if not recognized
+ */
 const parseDate = (text) => {
   const lower = text.toLowerCase().trim();
   const today = new Date();
@@ -191,6 +239,19 @@ const parseDate = (text) => {
   return null;
 };
 
+/**
+ * Parses natural language time expressions into 24-hour format strings.
+ * 
+ * Supports various formats:
+ * - Keywords: "noon", "dinner time", "evening"
+ * - Standard: "7 PM", "19:30", "7:30pm"
+ * - Conversational: "half past six", "quarter to 8"
+ * 
+ * Assumes PM for ambiguous times (1-6) since restaurants typically serve dinner.
+ * 
+ * @param {string} text - User input containing time reference
+ * @returns {string|null} Time in HH:MM format or null if not recognized
+ */
 const parseTime = (text) => {
   const lower = text.toLowerCase().trim();
   
@@ -272,6 +333,19 @@ const parseTime = (text) => {
   return null;
 };
 
+/**
+ * Parses number of guests from user input.
+ * 
+ * Supports:
+ * - Word numbers: "two", "four people"
+ * - Digits: "4 guests", "2"
+ * - Common phrases: "a couple", "pair"
+ * 
+ * Validates range (1-20 guests) to reject unreasonable values.
+ * 
+ * @param {string} text - User input containing guest count
+ * @returns {number|null} Number of guests or null if not recognized
+ */
 const parseGuests = (text) => {
   const lower = text.toLowerCase();
   
@@ -294,6 +368,13 @@ const parseGuests = (text) => {
   return null;
 };
 
+/**
+ * Extracts cuisine preference from user input.
+ * Matches against a predefined list of supported cuisine types.
+ * 
+ * @param {string} text - User input containing cuisine preference
+ * @returns {string|null} Capitalized cuisine name or "Any" for no preference
+ */
 const parseCuisine = (text) => {
   const lower = text.toLowerCase();
   const cuisines = ['italian', 'chinese', 'indian', 'mexican', 'japanese', 'thai', 'french', 'american', 'mediterranean', 'korean'];
@@ -311,6 +392,18 @@ const parseCuisine = (text) => {
   return null;
 };
 
+/**
+ * Extracts customer name from user input.
+ * 
+ * Handles various formats:
+ * - Direct: "Sam", "John Smith"
+ * - Phrased: "My name is Sam", "I'm John", "Call me Alex"
+ * 
+ * Filters out common non-name words and cleans trailing punctuation.
+ * 
+ * @param {string} text - User input containing name
+ * @returns {string|null} Properly capitalized name or null if not found
+ */
 const parseName = (text) => {
   const cleaned = text.trim().replace(/[.,!?]+$/, '');
   const lower = cleaned.toLowerCase();
@@ -346,18 +439,38 @@ const parseName = (text) => {
   return null;
 };
 
+/**
+ * Checks if user input is a positive confirmation.
+ * Used during the CONFIRMING stage to finalize bookings.
+ * 
+ * @param {string} text - User input
+ * @returns {boolean} True if user is confirming
+ */
 const isConfirmation = (text) => {
   const lower = text.toLowerCase();
   const positives = ['yes', 'yeah', 'yep', 'sure', 'correct', 'right', 'confirm', 'okay', 'ok', 'perfect', 'great', 'sounds good', 'that works', 'absolutely'];
   return positives.some(p => lower.includes(p));
 };
 
+/**
+ * Checks if user input is a denial/rejection.
+ * Used to restart the booking process if details are incorrect.
+ * 
+ * @param {string} text - User input
+ * @returns {boolean} True if user is denying/rejecting
+ */
 const isDenial = (text) => {
   const lower = text.toLowerCase();
   const negatives = ['no', 'nope', 'wrong', 'incorrect', 'change', 'modify', 'different', 'not right', 'cancel'];
   return negatives.some(n => lower.includes(n));
 };
 
+/**
+ * Extracts seating preference from user input.
+ * 
+ * @param {string} text - User input
+ * @returns {string|null} "indoor", "outdoor", or null if not specified
+ */
 const parseSeating = (text) => {
   const lower = text.toLowerCase();
   if (lower.includes('outdoor') || lower.includes('outside') || lower.includes('patio') || lower.includes('terrace')) {
@@ -369,6 +482,16 @@ const parseSeating = (text) => {
   return null;
 };
 
+// ============================================
+// API ROUTES
+// ============================================
+
+/**
+ * GET /greeting/:participantId
+ * 
+ * Initializes a new booking session and returns the welcome greeting.
+ * This is the entry point for starting a voice booking conversation.
+ */
 router.get('/greeting/:participantId', async (req, res) => {
   try {
     const { participantId } = req.params;
@@ -394,6 +517,13 @@ router.get('/greeting/:participantId', async (req, res) => {
   }
 });
 
+/**
+ * POST /transcribe
+ * 
+ * Converts audio to text using OpenAI Whisper API.
+ * Accepts audio files (webm, ogg) via multipart form upload.
+ * Filters out very small audio files (< 3KB) to avoid empty transcriptions.
+ */
 router.post('/transcribe', upload.single('audio'), async (req, res) => {
   let tempFilePath = null;
   
@@ -436,7 +566,24 @@ router.post('/transcribe', upload.single('audio'), async (req, res) => {
   }
 });
 
-// POST interact - Main conversation handler
+/**
+ * POST /interact
+ * 
+ * Main conversation handler - the heart of the booking flow.
+ * Processes user input based on current conversation stage and advances
+ * through the booking workflow using a finite state machine approach.
+ * 
+ * Stages flow: name → guests → date → time → cuisine → special → weather → confirm → complete
+ * 
+ * Returns:
+ * - textResponse: The assistant's text response
+ * - audioBase64: TTS audio of the response
+ * - stage: Current conversation stage
+ * - collectedInfo: All booking details collected so far
+ * - weatherInfo: Weather forecast (when available)
+ * - bookingComplete: True when booking is saved
+ * - booking: The saved booking object (when complete)
+ */
 router.post('/interact', async (req, res) => {
   try {
     const { participantId, transcript } = req.body;
@@ -682,7 +829,12 @@ router.post('/interact', async (req, res) => {
   }
 });
 
-// DELETE cleanup session
+/**
+ * DELETE /cleanup/:participantId
+ * 
+ * Cleans up a session when the user disconnects.
+ * Removes session data from memory to prevent memory leaks.
+ */
 router.delete('/cleanup/:participantId', (req, res) => {
   const { participantId } = req.params;
   sessions.delete(participantId);

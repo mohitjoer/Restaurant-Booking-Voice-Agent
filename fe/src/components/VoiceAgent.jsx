@@ -1,36 +1,72 @@
+/**
+ * VoiceAgent Component
+ * 
+ * Main voice booking interface component that handles:
+ * - Real-time voice recording with Voice Activity Detection (VAD)
+ * - Audio playback for AI responses
+ * - Conversation display and booking status tracking
+ * - Booking history management
+ * 
+ * Uses LiveKit for real-time audio infrastructure and
+ * Web Audio API for client-side voice activity detection.
+ */
+
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { LiveKitRoom, RoomAudioRenderer } from '@livekit/components-react';
 import { Mic, MicOff, Phone, PhoneOff, Square, CheckCircle, Calendar, Users, Utensils, Cloud, Clock, History, RefreshCw, Trash2, X } from 'lucide-react';
 import { livekitAPI, agentAPI, bookingAPI } from '../services/api';
 
 export default function VoiceAgent() {
-  const [token, setToken] = useState('');
-  const [connected, setConnected] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [participantId, setParticipantId] = useState('');
-  const [messages, setMessages] = useState([]);
-  const [collectedInfo, setCollectedInfo] = useState({});
-  const [weatherInfo, setWeatherInfo] = useState(null);
+  // ============================================
+  // STATE MANAGEMENT
+  // ============================================
+  
+  // Connection state
+  const [token, setToken] = useState('');                    // LiveKit room token
+  const [connected, setConnected] = useState(false);         // Is call active?
+  const [loading, setLoading] = useState(false);             // Connection in progress
+  const [participantId, setParticipantId] = useState('');    // Unique session ID
+  
+  // Conversation state
+  const [messages, setMessages] = useState([]);              // Chat history
+  const [collectedInfo, setCollectedInfo] = useState({});    // Booking details collected
+  const [weatherInfo, setWeatherInfo] = useState(null);      // Weather forecast data
   const [seatingPreference, setSeatingPreference] = useState('any');
   const [sessionStage, setSessionStage] = useState('greeting');
-  const [isRecording, setIsRecording] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  
+  // Audio state
+  const [isRecording, setIsRecording] = useState(false);     // Microphone active?
+  const [isProcessing, setIsProcessing] = useState(false);   // Transcription in progress?
+  const [isSpeaking, setIsSpeaking] = useState(false);       // AI audio playing?
+  
+  // Booking state
   const [bookingComplete, setBookingComplete] = useState(false);
   const [savedBooking, setSavedBooking] = useState(null);
   const [bookingHistory, setBookingHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const mediaRecorderRef = useRef(null);
-  const mediaStreamRef = useRef(null);
-  const audioChunksRef = useRef([]);
-  const audioContextRef = useRef(null);
-  const analyserRef = useRef(null);
-  const silenceTimeoutRef = useRef(null);
-  const isRecordingRef = useRef(false);
-  const autoDisconnectRef = useRef(false);
-  const currentAudioRef = useRef(null);
+  
+  // ============================================
+  // REFS (for non-reactive values)
+  // ============================================
+  
+  const mediaRecorderRef = useRef(null);      // MediaRecorder instance
+  const mediaStreamRef = useRef(null);        // Microphone stream
+  const audioChunksRef = useRef([]);          // Recorded audio chunks
+  const audioContextRef = useRef(null);       // Web Audio API context
+  const analyserRef = useRef(null);           // Audio frequency analyzer for VAD
+  const silenceTimeoutRef = useRef(null);     // Silence detection timeout
+  const isRecordingRef = useRef(false);       // Sync ref for recording state
+  const autoDisconnectRef = useRef(false);    // Should auto-disconnect after response?
+  const currentAudioRef = useRef(null);       // Currently playing audio element
 
+  // ============================================
+  // BOOKING HISTORY FUNCTIONS
+  // ============================================
+
+  /**
+   * Fetches all bookings from the server for display in history
+   */
   const fetchBookingHistory = async () => {
     setLoadingHistory(true);
     try {
@@ -45,6 +81,9 @@ export default function VoiceAgent() {
     }
   };
 
+  /**
+   * Cancels/deletes a booking and refreshes the history
+   */
   const cancelBooking = async (bookingId) => {
     try {
       await bookingAPI.delete(bookingId);
@@ -54,19 +93,35 @@ export default function VoiceAgent() {
     }
   };
 
+  // Load booking history on component mount
   useEffect(() => {
     fetchBookingHistory();
   }, []);
 
+  // ============================================
+  // AUDIO PLAYBACK FUNCTIONS
+  // ============================================
+
+  /**
+   * Plays base64-encoded audio from the server (TTS responses).
+   * Handles auto-disconnect after booking completion.
+   * 
+   * @param {string} audioBase64 - Base64 encoded MP3 audio
+   * @param {boolean} shouldAutoDisconnect - End call after audio finishes?
+   * @returns {Promise} Resolves when audio finishes playing
+   */
   const playBase64Audio = (audioBase64, shouldAutoDisconnect = false) => {
     return new Promise((resolve) => {
       try {
+        // Stop any currently playing audio
         if (currentAudioRef.current) {
           currentAudioRef.current.pause();
           currentAudioRef.current = null;
         }
         
         setIsSpeaking(true);
+        
+        // Convert base64 to audio blob
         const audioData = atob(audioBase64);
         const audioArray = new Uint8Array(audioData.length);
         for (let i = 0; i < audioData.length; i++) {
@@ -82,6 +137,8 @@ export default function VoiceAgent() {
           setIsSpeaking(false);
           currentAudioRef.current = null;
           resolve();
+          
+          // Auto-disconnect after booking confirmation
           if (shouldAutoDisconnect) {
             setTimeout(() => {
               disconnect();
@@ -103,6 +160,10 @@ export default function VoiceAgent() {
     });
   };
 
+  /**
+   * Updates local state from server response payload.
+   * Keeps UI in sync with conversation progress.
+   */
   const syncSessionState = (payload = {}) => {
     if (payload.stage) setSessionStage(payload.stage);
     if (payload.collectedInfo) setCollectedInfo(payload.collectedInfo);
@@ -115,17 +176,28 @@ export default function VoiceAgent() {
     }
   };
 
+  // ============================================
+  // CONNECTION MANAGEMENT
+  // ============================================
+
+  /**
+   * Initiates connection to the voice agent.
+   * Gets LiveKit token, connects to room, and plays greeting.
+   */
   const connectToAgent = async () => {
     setLoading(true);
     try {
+      // Generate unique session ID
       const odometrId = `user-${Date.now()}`;
       setParticipantId(odometrId);
 
+      // Get LiveKit room token
       const tokenResponse = await livekitAPI.getToken('restaurant-booking', odometrId);
       if (tokenResponse.success) {
         setToken(tokenResponse.token);
         setConnected(true);
 
+        // Get and play welcome greeting
         const greetingResponse = await agentAPI.getGreeting(odometrId);
         if (greetingResponse.success) {
           syncSessionState(greetingResponse);
@@ -141,19 +213,30 @@ export default function VoiceAgent() {
     }
   };
 
+  /**
+   * Disconnects from the voice agent and resets all state.
+   * Stops any playing audio, cleans up resources, refreshes history.
+   */
   const disconnect = () => {
+    // Stop any playing audio immediately
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       currentAudioRef.current = null;
     }
+    
+    // Reset all state
     setIsSpeaking(false);
     setIsProcessing(false);
     setLoading(false);
     stopRecording();
     cleanupAudio();
+    
+    // Cleanup server session
     if (participantId) {
       agentAPI.cleanup(participantId).catch(console.error);
     }
+    
+    // Reset to initial state
     setConnected(false);
     setToken('');
     setMessages([]);
@@ -164,9 +247,14 @@ export default function VoiceAgent() {
     setBookingComplete(false);
     setSavedBooking(null);
     setParticipantId('');
+    
+    // Refresh booking history to show new booking
     fetchBookingHistory();
   };
 
+  /**
+   * Cleans up audio resources (AudioContext, MediaStream, timeouts)
+   */
   const cleanupAudio = () => {
     if (silenceTimeoutRef.current) {
       clearTimeout(silenceTimeoutRef.current);
@@ -181,12 +269,22 @@ export default function VoiceAgent() {
     }
   };
 
+  // ============================================
+  // TRANSCRIPTION & INTERACTION
+  // ============================================
+
+  /**
+   * Handles completed transcription - sends to server for processing
+   * and plays the response audio.
+   */
   const handleTranscriptReady = useCallback(async (transcript) => {
     if (!transcript || !participantId) return;
 
+    // Add user message to conversation display
     setMessages(prev => [...prev, { role: 'user', content: transcript }]);
 
     try {
+      // Send to server for processing
       const response = await agentAPI.interact({
         participantId,
         transcript,
@@ -195,6 +293,7 @@ export default function VoiceAgent() {
       if (response.success) {
         syncSessionState(response);
         if (response.audioBase64) {
+          // Auto-disconnect after booking is complete
           const shouldAutoDisconnect = response.bookingComplete && response.booking;
           await playBase64Audio(response.audioBase64, shouldAutoDisconnect);
         }
@@ -204,7 +303,12 @@ export default function VoiceAgent() {
     }
   }, [participantId]);
 
+  /**
+   * Sends recorded audio to server for transcription via Whisper.
+   * Filters out very small audio chunks (likely noise/silence).
+   */
   const processAudioChunk = async (audioBlob) => {
+    // Skip audio chunks too small to contain speech (< 3KB)
     if (audioBlob.size < 3000) {  
       console.log('Audio too small, skipping:', audioBlob.size);
       return false;
@@ -235,6 +339,13 @@ export default function VoiceAgent() {
     }
   };
 
+  // ============================================
+  // VOICE ACTIVITY DETECTION (VAD)
+  // ============================================
+
+  /**
+   * Stops the current recording session
+   */
   const stopRecording = useCallback(() => {
     isRecordingRef.current = false;
     if (silenceTimeoutRef.current) {
@@ -246,12 +357,21 @@ export default function VoiceAgent() {
     setIsRecording(false);
   }, []);
 
+  /**
+   * Starts recording with Voice Activity Detection.
+   * 
+   * Uses Web Audio API AnalyserNode to detect voice vs silence.
+   * Automatically stops recording after 800ms of silence.
+   * Maximum recording time: 10 seconds.
+   */
   const startRecording = useCallback(async () => {
+    // Don't start if already recording, speaking, or processing
     if (isRecordingRef.current || isSpeaking || isProcessing) {
       return;
     }
 
     try {
+      // Clean up any existing stream
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach(track => track.stop());
       }
@@ -266,6 +386,7 @@ export default function VoiceAgent() {
       });
       mediaStreamRef.current = stream;
 
+      // Setup Web Audio API for voice activity detection
       audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
       const source = audioContextRef.current.createMediaStreamSource(stream);
       analyserRef.current = audioContextRef.current.createAnalyser();
@@ -273,6 +394,7 @@ export default function VoiceAgent() {
       analyserRef.current.smoothingTimeConstant = 0.5;
       source.connect(analyserRef.current);
 
+      // Find best supported audio format
       let mimeType = 'audio/webm;codecs=opus';
       if (!MediaRecorder.isTypeSupported(mimeType)) {
         mimeType = 'audio/webm';
@@ -289,17 +411,20 @@ export default function VoiceAgent() {
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
 
-      let hasVoice = false;
-      let silenceStart = null;
-      const SILENCE_THRESHOLD = 800;  
-      const VOICE_THRESHOLD = 12;   
+      // VAD configuration
+      let hasVoice = false;          // Has any voice been detected?
+      let silenceStart = null;       // When did silence begin?
+      const SILENCE_THRESHOLD = 800; // ms of silence before stopping
+      const VOICE_THRESHOLD = 12;    // Audio level to consider "voice"
 
+      // Collect audio chunks
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
           audioChunksRef.current.push(event.data);
         }
       };
 
+      // Process audio when recording stops
       recorder.onstop = async () => {
         if (audioChunksRef.current.length > 0) {
           const audioBlob = new Blob(audioChunksRef.current, { 
@@ -307,43 +432,58 @@ export default function VoiceAgent() {
           });
           audioChunksRef.current = [];
           
+          // Only process if voice was detected
           if (hasVoice) {
             await processAudioChunk(audioBlob);
           }
         }
       };
 
+      /**
+       * Voice Activity Detection loop
+       * Monitors audio levels to detect speech and silence.
+       * Stops recording after SILENCE_THRESHOLD ms of silence.
+       */
       const checkVoiceActivity = () => {
         if (!isRecordingRef.current || !analyserRef.current) return;
 
+        // Get frequency data for analysis
         const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
         analyserRef.current.getByteFrequencyData(dataArray);
         
+        // Calculate average audio level
         const average = dataArray.reduce((a, b) => a + b) / dataArray.length;
         
         if (average > VOICE_THRESHOLD) {
+          // Voice detected - reset silence timer
           hasVoice = true;
           silenceStart = null;
         } else if (hasVoice) {
+          // Silence after voice - start/check timer
           if (!silenceStart) {
             silenceStart = Date.now();
           } else if (Date.now() - silenceStart > SILENCE_THRESHOLD) {
+            // Enough silence - stop recording
             stopRecording();
             return;
           }
         }
 
+        // Continue monitoring
         if (isRecordingRef.current) {
           requestAnimationFrame(checkVoiceActivity);
         }
       };
 
+      // Start recording with 100ms chunk intervals
       recorder.start(100);
       isRecordingRef.current = true;
       setIsRecording(true);
 
+      // Begin VAD monitoring
       checkVoiceActivity();
 
+      // Safety timeout - max 10 seconds recording
       silenceTimeoutRef.current = setTimeout(() => {
         if (isRecordingRef.current) {
           stopRecording();
@@ -357,27 +497,41 @@ export default function VoiceAgent() {
     }
   }, [isSpeaking, isProcessing, stopRecording]);
 
+  // ============================================
+  // EFFECTS
+  // ============================================
+
+  // Auto-start recording when connected and not speaking/processing
   useEffect(() => {
     if (connected && !isSpeaking && !isProcessing && !isRecording) {
       const timer = setTimeout(() => {
         startRecording();
-      }, 200);  
+      }, 200);  // Small delay for smoother UX
       return () => clearTimeout(timer);
     }
   }, [connected, isSpeaking, isProcessing, isRecording, startRecording]);
 
+  // Cleanup audio when disconnected
   useEffect(() => {
     if (!connected) {
       cleanupAudio();
     }
   }, [connected]);
 
+  // Cleanup on component unmount
   useEffect(() => {
     return () => {
       cleanupAudio();
     };
   }, []);
 
+  // ============================================
+  // HELPER FUNCTIONS
+  // ============================================
+
+  /**
+   * Formats a date string for display
+   */
   const formatDate = (dateStr) => {
     if (!dateStr) return '';
     const date = new Date(dateStr);
@@ -389,6 +543,9 @@ export default function VoiceAgent() {
     });
   };
 
+  /**
+   * Converts 24-hour time to 12-hour format with AM/PM
+   */
   const formatTime = (timeStr) => {
     if (!timeStr) return '';
     const [hours, minutes] = timeStr.split(':');
@@ -398,6 +555,9 @@ export default function VoiceAgent() {
     return `${hour12}:${minutes} ${ampm}`;
   };
 
+  /**
+   * Returns CSS classes for booking status badges
+   */
   const getStatusColor = (status) => {
     switch (status) {
       case 'confirmed': return 'bg-green-100 text-green-800';
@@ -406,6 +566,10 @@ export default function VoiceAgent() {
       default: return 'bg-gray-100 text-gray-800';
     }
   };
+
+  // ============================================
+  // RENDER
+  // ============================================
 
   return (
     <div className="min-h-screen bg-linear-to-br from-amber-50 via-orange-50 to-red-50">
